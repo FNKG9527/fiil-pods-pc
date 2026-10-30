@@ -623,11 +623,16 @@ LDAC 是索尼的 990kbps 高清编解码。FIIL 的官方 App 里是一个「�
 
 ```
 TX  xx 27 01 00 02 8E 00      # cmdId=142 读解锁状态
-RX  xx 27 02 00 01 8E 01      # payload = 01 → 已解锁
+RX  07 27 02 00 03 8E 01 01   # payload = 01 → 已解锁
 
 TX  xx 27 01 00 02 8F 00      # cmdId=143 读开关状态
-RX  xx 27 02 00 01 8F 00      # payload = 00 → 已关闭
+RX  06 27 02 00 03 8F 01 00   # payload = 00 → 已关闭
 ```
+
+两行回包来自实机抓包（`docs/evidence/unverified_cmdid_20261025_014438.txt`）。
+**注意回包的 `lenField` 是 `03` 而不是 `02`**：应答帧比请求帧多一个
+`payloadLen` 字节，即 `cmdId(1) + payloadLen(1) + payload(1)`。
+按请求帧的 `02` 去解析应答会少读一位，把 payload 丢掉。
 
 `cmdId` 十进制 142 / 143 对应十六进制 `0x8E` / `0x8F`，落在单字节范围内，
 组帧方式与其他 GET 完全一致（见 §2.3）。

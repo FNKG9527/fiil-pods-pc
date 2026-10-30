@@ -665,10 +665,16 @@ class FiilProtocol:
         预期回包：`xx 01 02 00 03 0D 01 00`（末字节 00 = 成功）
         读回确认：request_ldac_switch() → payload[0] == 1/0
 
-        验证状态：PARTIAL —— 帧字节来自逆向（setCommandClassifyId(1),
-        setCommandId(13)），与已实测的 SET_TONE(cmdId=3)、SET_MULTIPOINT(cmdId=1)
-        走同一个 cid=1 族，帧结构一致；但 LDAC 开关这一条**尚未在本机实机抓包确认**，
-        因此界面必须显示 ACK 与读回结果，不能像 CONFIRMED 项那样直接假定成功。
+        验证状态：CONFIRMED（本机 Key Max 实机确认生效：写入后 ACK 成功、
+        读回 cmdId=143 与写入值一致、耳机实际切到 LDAC）。
+        帧字节来自逆向（setCommandClassifyId(1), setCommandId(13)），
+        与已实测的 SET_TONE(cmdId=3)、SET_MULTIPOINT(cmdId=1) 走同一个 cid=1 族。
+        注：该结论来自实机操作确认，未留存独立的抓包日志文件；
+        读命令（cmdId=142/143）的回包证据见
+        docs/evidence/unverified_cmdid_20261025_014438.txt。
+
+        即使已确认，界面仍照常显示 ACK 与读回结果——读回不一致时如实显示「未确认」，
+        因为未激活(unlock=0)的耳机可能对写入回 ACK 但不真正切换（见 PROTOCOL_PC.md §9bis.3）。
 
         ⚠️ 打开 LDAC 会切到高码率：官方 App 在开启前先 `setLowDelay(false)`，
         因为低延迟与 LDAC 互斥。这里照抄该顺序（先关低延迟再开 LDAC）。
