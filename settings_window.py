@@ -20,6 +20,7 @@ from typing import Any, Callable
 import settings as st
 import settings_form as sf
 import ui_theme as theme
+import ui_widgets as ui
 from log_store import LogStore
 
 
@@ -42,16 +43,16 @@ class SettingsWindow:
         self._on_save = on_save
 
         self.win = tk.Toplevel(root)
-        self.win.title("设置 — FiilPods PC")
+        self.win.title("设置 — FIIL 耳机控制")
         # 尺寸按内容实测来定：三个设置页里最宽的是「连接」页 632px、最高的是「日志」页
-        # 435px，整个 Notebook 自然尺寸 712x463；加上 v1.4.0 新增的 40px 深色标题条与
-        # 2px 分隔线后，整窗自然尺寸 732x552。原来写死的 900x680 会左右各空 84px、
-        # 上下各空 82px，看着又大又空。
+        # 435px，整个 Notebook 自然尺寸 712x463，加上标题条与 1px 分界线约 732x550。
+        # 写死 900x680 会左右各空 84px、上下各空 82px，看着又大又空。
         self.win.geometry("760x572")
         self.win.minsize(730, 540)
         self.win.transient(root)
         self.win.protocol("WM_DELETE_WINDOW", self.hide)
         self.win.configure(bg=theme.color("bg"))
+        self._center_on(root)
 
         self._settings = current
         self._vars: dict[str, tk.Variable] = {}
@@ -60,9 +61,30 @@ class SettingsWindow:
         self._load_into_widgets(current)
         self.hide()
 
+    def _center_on(self, root: tk.Tk) -> None:
+        """把设置窗摆在主窗口正中。
+
+        默认 Tk 会把 Toplevel 丢到屏幕左上角（WM 自己挑位置），用户点「设置」后
+        视线要横跨整个屏幕去找新窗口。挂在主窗口中心最省事，也用不上 WM 的启发式。
+        """
+        try:
+            root.update_idletasks()
+            rw, rh = root.winfo_width(), root.winfo_height()
+            if rw <= 1 or rh <= 1:
+                return
+            w, h = 760, 572
+            x = root.winfo_rootx() + max(0, (rw - w) // 2)
+            y = root.winfo_rooty() + max(0, (rh - h) // 2)
+            # 别把窗口推出屏幕：小屏幕上取 0 起
+            x = max(0, min(x, root.winfo_screenwidth() - w))
+            y = max(0, min(y, root.winfo_screenheight() - h))
+            self.win.geometry(f"+{x}+{y}")
+        except tk.TclError:
+            pass
+
     # ---------------------------------------------------------------- 构建
     def _build(self) -> None:
-        # 顶部标题条：与主窗口同款的深色带，让两个窗口看起来是同一个软件
+        # 顶部标题条：与主窗口同款的白底 + 1px 分界线，让两个窗口看起来是同一个软件
         head = tk.Frame(self.win, bg=theme.color("header_bg"))
         head.pack(fill=tk.X, side=tk.TOP)
         inner = tk.Frame(head, bg=theme.color("header_bg"))
@@ -70,80 +92,115 @@ class SettingsWindow:
         tk.Label(inner, text="设置", bg=theme.color("header_bg"),
                  fg=theme.color("header_text"),
                  font=(theme.FONT_UI, theme.FONT_SIZE_BRAND, "bold")).pack(side=tk.LEFT)
-        tk.Label(inner, text="  连接 · 界面 · 行为 · 日志", bg=theme.color("header_bg"),
+        tk.Label(inner, text="连接 · 界面 · 行为 · 日志", bg=theme.color("header_bg"),
                  fg=theme.color("header_muted"),
-                 font=(theme.FONT_UI, theme.FONT_SIZE_SMALL)).pack(side=tk.LEFT)
-        tk.Frame(self.win, bg=theme.color("accent"), height=2).pack(fill=tk.X, side=tk.TOP)
+                 font=(theme.FONT_UI, theme.FONT_SIZE_SMALL)).pack(
+            side=tk.LEFT, padx=(theme.SPACE["md"], 0))
+        tk.Frame(self.win, bg=theme.color("border_soft"), height=1).pack(fill=tk.X, side=tk.TOP)
 
-        outer = ttk.Frame(self.win, padding=0)
+        outer = tk.Frame(self.win, bg=theme.color("bg"))
         outer.pack(fill=tk.BOTH, expand=True)
 
         self.nb = ttk.Notebook(outer)
-        self.nb.pack(fill=tk.BOTH, expand=True, padx=10, pady=(8, 0))
+        self.nb.pack(fill=tk.BOTH, expand=True,
+                     padx=theme.SPACE["lg"], pady=(theme.SPACE["md"], 0))
 
         self._build_settings_tabs(self.nb)
         self._build_log_tab(self.nb)
 
-        bar = ttk.Frame(outer, padding=(10, 6))
-        bar.pack(fill=tk.X)
-        ttk.Button(bar, text="恢复默认", command=self._on_reset).pack(side=tk.LEFT)
-        ttk.Button(bar, text="取消", command=self._on_cancel).pack(side=tk.RIGHT, padx=(6, 0))
-        ttk.Button(bar, text="应用", command=self._on_apply_clicked).pack(side=tk.RIGHT)
-        ttk.Button(bar, text="保存", command=self._on_save_clicked).pack(side=tk.RIGHT, padx=(0, 6))
-        self.lbl_hint = ttk.Label(bar, text="", foreground=theme.color("muted"))
-        self.lbl_hint.pack(side=tk.LEFT, padx=12)
+        # 底部动作条：与主窗口同一套扁平按钮语言。ttk 按钮的凹槽边会把「保存」
+        # 这种主操作和旁边的控件拉到同一个重量级，扁平之后主次才分得开。
+        tk.Frame(outer, bg=theme.color("border_soft"), height=1).pack(fill=tk.X)
+        bar = tk.Frame(outer, bg=theme.color("bg"))
+        bar.pack(fill=tk.X, padx=theme.SPACE["lg"], pady=theme.SPACE["md"])
+        ui.QuietButton(bar, "恢复默认", self._on_reset).pack(side=tk.LEFT)
+        self.lbl_hint = tk.Label(bar, text="", bg=theme.color("bg"),
+                                 fg=theme.color("muted"),
+                                 font=(theme.FONT_UI, theme.FONT_SIZE_SMALL))
+        self.lbl_hint.pack(side=tk.LEFT, padx=theme.SPACE["lg"])
+        ui.QuietButton(bar, "保存", self._on_save_clicked, primary=True).pack(side=tk.RIGHT)
+        ui.QuietButton(bar, "应用", self._on_apply_clicked).pack(
+            side=tk.RIGHT, padx=(0, theme.SPACE["md"]))
+        ui.QuietButton(bar, "取消", self._on_cancel).pack(
+            side=tk.RIGHT, padx=(0, theme.SPACE["md"]))
+
+    #: 设置项的标签列宽（像素）。22 个字符放不下「启动时自动连接上次的设备」，
+    #: 按字符算会被裁；这里按像素给，下面的输入控件才能竖直对齐。
+    LABEL_WIDTH = 210
 
     def _build_settings_tabs(self, nb: ttk.Notebook) -> None:
         for section in sf.SECTIONS:
-            page = ttk.Frame(nb, padding=14)
+            page = tk.Frame(nb, bg=theme.color("card"))
             nb.add(page, text=section.title)
+            inner = tk.Frame(page, bg=theme.color("card"))
+            inner.pack(fill=tk.BOTH, expand=True,
+                       padx=theme.SPACE["xl"], pady=theme.SPACE["lg"])
 
             if section.note:
-                ttk.Label(page, text=section.note, foreground=theme.color("muted"),
-                          wraplength=780, justify=tk.LEFT).pack(anchor=tk.W, pady=(0, 10))
+                tk.Label(inner, text=section.note, bg=theme.color("card"),
+                         fg=theme.color("muted"), justify=tk.LEFT, anchor=tk.W,
+                         font=(theme.FONT_UI, theme.FONT_SIZE_SMALL),
+                         wraplength=660).pack(anchor=tk.W, pady=(0, theme.SPACE["md"]))
 
             for row in section.rows:
-                self._build_row(page, row)
+                self._build_row(inner, row)
 
-    def _build_row(self, page: ttk.Frame, row: sf.FormRow) -> None:
-        line = ttk.Frame(page)
-        line.pack(fill=tk.X, pady=4)
+    def _build_row(self, page: tk.Frame, row: sf.FormRow) -> None:
+        line = tk.Frame(page, bg=theme.color("card"))
+        line.pack(fill=tk.X, pady=theme.SPACE["sm"])
+        line.columnconfigure(0, minsize=self.LABEL_WIDTH)
 
         if row.kind == sf.BOOL:
             var = tk.BooleanVar(value=False)
             self._vars[row.key] = var
-            ttk.Checkbutton(line, text=row.label, variable=var).pack(anchor=tk.W)
+            ui.Toggle(line, row.label, command=lambda on, v=var: v.set(bool(on)),
+                      label_width=self.LABEL_WIDTH).grid(row=0, column=0, sticky="w")
         else:
-            ttk.Label(line, text=row.label, width=22).pack(side=tk.LEFT)
+            tk.Label(line, text=row.label, bg=theme.color("card"),
+                     fg=theme.color("text"), anchor=tk.W,
+                     font=(theme.FONT_UI, theme.FONT_SIZE_BASE)).grid(
+                row=0, column=0, sticky="w")
             var = tk.StringVar(value="")
             self._vars[row.key] = var
             bounds = row.bounds() or (0, 999)
             step = 0.5 if row.decimals else 1
             ttk.Spinbox(line, from_=bounds[0], to=bounds[1], increment=step,
-                        textvariable=var, width=10).pack(side=tk.LEFT)
+                        textvariable=var, width=10).grid(row=0, column=1, sticky="w")
             if row.unit:
-                ttk.Label(line, text=row.unit, foreground=theme.color("muted")).pack(
-                    side=tk.LEFT, padx=(4, 0))
+                tk.Label(line, text=row.unit, bg=theme.color("card"),
+                         fg=theme.color("muted"),
+                         font=(theme.FONT_UI, theme.FONT_SIZE_BASE)).grid(
+                    row=0, column=2, sticky="w", padx=(theme.SPACE["sm"], 0))
 
         if row.hint:
-            ttk.Label(line, text=row.hint, foreground=theme.color("muted")).pack(
-                side=tk.LEFT, padx=(12, 0))
+            tk.Label(line, text=row.hint, bg=theme.color("card"),
+                     fg=theme.color("faint"), anchor=tk.W, justify=tk.LEFT,
+                     font=(theme.FONT_UI, theme.FONT_SIZE_SMALL),
+                     wraplength=640).grid(row=1, column=0, columnspan=3, sticky="w",
+                                          pady=(2, 0))
 
     def _build_log_tab(self, nb: ttk.Notebook) -> None:
-        page = ttk.Frame(nb, padding=10)
+        page = tk.Frame(nb, bg=theme.color("card"))
         nb.add(page, text="日志")
 
-        bar = ttk.Frame(page)
-        bar.pack(fill=tk.X, pady=(0, 6))
-        ttk.Button(bar, text="复制全部", command=self.copy_log).pack(side=tk.LEFT)
-        ttk.Button(bar, text="导出 TXT", command=self.export_txt).pack(side=tk.LEFT, padx=4)
-        ttk.Button(bar, text="导出 CSV", command=self.export_csv).pack(side=tk.LEFT)
-        ttk.Button(bar, text="清空", command=self.clear_log).pack(side=tk.LEFT, padx=4)
-        ttk.Label(bar, text="（日志从主界面移到了这里；关掉主窗口也会继续记录）",
-                  foreground=theme.color("muted")).pack(side=tk.LEFT, padx=10)
+        bar = tk.Frame(page, bg=theme.color("card"))
+        bar.pack(fill=tk.X, padx=theme.SPACE["lg"], pady=(theme.SPACE["md"], 0))
+        for text, cmd, padx in (("复制全部", self.copy_log, 0),
+                                ("导出 TXT", self.export_txt, theme.SPACE["md"]),
+                                ("导出 CSV", self.export_csv, theme.SPACE["md"]),
+                                ("清空", self.clear_log, theme.SPACE["md"])):
+            ui.QuietButton(bar, text, cmd).pack(side=tk.LEFT, padx=(padx, 0))
+        tk.Label(bar, text="（日志从主界面移到了这里；关掉主窗口也会继续记录）",
+                 bg=theme.color("card"), fg=theme.color("faint"),
+                 font=(theme.FONT_UI, theme.FONT_SIZE_SMALL)).pack(
+            side=tk.LEFT, padx=theme.SPACE["lg"])
 
-        wrap = ttk.Frame(page)
-        wrap.pack(fill=tk.BOTH, expand=True)
+        tk.Frame(page, bg=theme.color("border_soft"), height=1).pack(
+            fill=tk.X, padx=theme.SPACE["lg"], pady=(theme.SPACE["md"], 0))
+
+        wrap = tk.Frame(page, bg=theme.color("card"))
+        wrap.pack(fill=tk.BOTH, expand=True,
+                  padx=theme.SPACE["lg"], pady=theme.SPACE["md"])
         self.txt = tk.Text(wrap, font=(theme.FONT_MONO, 9), wrap=tk.NONE, undo=False)
         ys = ttk.Scrollbar(wrap, orient=tk.VERTICAL, command=self.txt.yview)
         xs = ttk.Scrollbar(wrap, orient=tk.HORIZONTAL, command=self.txt.xview)
@@ -157,8 +214,11 @@ class SettingsWindow:
         for tag, color_name in theme.LOG_TAG_COLORS.items():
             self.txt.tag_configure(tag, foreground=theme.color(color_name))
 
-        self.lbl_dropped = ttk.Label(page, text="", foreground=theme.color("warn"))
-        self.lbl_dropped.pack(anchor=tk.W, pady=(4, 0))
+        self.lbl_dropped = tk.Label(page, text="", bg=theme.color("card"),
+                                    fg=theme.color("warn"),
+                                    font=(theme.FONT_UI, theme.FONT_SIZE_SMALL))
+        self.lbl_dropped.pack(anchor=tk.W, padx=theme.SPACE["lg"],
+                              pady=(theme.SPACE["sm"], theme.SPACE["sm"]))
 
     # ------------------------------------------------------------ 数据绑定
     def _load_into_widgets(self, current: st.Settings) -> None:

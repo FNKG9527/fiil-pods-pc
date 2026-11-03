@@ -175,6 +175,7 @@ class TrayIcon:
         self.error = ""
         try:
             image = self.backend.image_module.open(self.icon_path)
+            # 第一个参数是 pystray 内部标识（不是显示名），显示的悬停提示走 self.title
             icon = self.backend.pystray.Icon("FiilPodsPC", image, self.title, self._build_menu())
             icon.run_detached()
         except Exception as exc:  # noqa: BLE001 - 通知区不可用不是致命错误

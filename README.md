@@ -1,4 +1,4 @@
-# FIIL 耳机 PC 控制台（FiilPods PC）
+# FIIL 耳机控制
 
 > **一个不用手机、不装官方 App，直接在 Windows 上用蓝牙控制 FIIL 耳机的桌面工具。**
 
@@ -16,10 +16,10 @@ FIIL 耳机的降噪、影院模式、低延迟、多点连接等功能，官方
 
 - **能用的功能全部有按钮**：电量、降噪五档、影院模式、低延迟、蓝牙畅连、语音提示音量
 - **没验证的功能不乱做**：只放在「原始 Hex 控制台」里，手写字节自己试
-- **每一帧收发都看得见**：右侧实时显示十六进制原始字节 + 解析结果，可直接导出 CSV
+- **每一帧收发都看得见**：设置窗口的日志页实时显示十六进制原始字节 + 解析结果，可直接导出 CSV
 - **结论都有证据**：协议文档里每条规则都标注了实测日志或反编译 `文件:行号`
 
-> 本项目是**协议调试探针**，不是官方客户端的替代品。
+> 本项目是**第三方协议实现**，不是官方客户端的替代品。
 > 它不绕过任何加密或认证，只把耳机本来就支持、但官方只在手机端开放的功能搬到 PC。
 > 详见 [DISCLAIMER.md](DISCLAIMER.md)。
 
@@ -98,7 +98,7 @@ pip install pyinstaller
 powershell -ExecutionPolicy Bypass -File build\build.ps1
 ```
 
-产物：`dist\FiilPodsPC\`（目录版）、`dist\installer\FiilPodsPC_Setup_1.4.0.exe`（安装包）。
+产物：`dist\FiilPodsPC\`（目录版）、`dist\installer\FiilPodsPC_Setup_1.5.0.exe`（安装包）。
 
 ---
 
@@ -109,7 +109,8 @@ powershell -ExecutionPolicy Bypass -File build\build.ps1
 3. 在列表里选中你的耳机 → 点「连接」。
    - 列表里没有？在「直连地址」里填 BLE 地址（形如 `B0:F1:A3:00:00:01`）后点「按地址连接」。
    - 上次连过的地址会自动记住。
-4. 连接成功后左侧各功能块即可使用；右侧是状态总览卡片，实时反映电量与各模式。
+4. 连接成功后左侧各功能卡片即可使用；右侧是状态总览（两列七格，状态点带色）
+   与默认折叠的「高级工具」（原始 Hex 控制台、静默监听）。
 5. 收发日志（原始字节）与解析结果在「⚙ 设置 → 日志」页，关掉主窗口后仍会继续记录。
 
 ### 数据存放位置
@@ -155,7 +156,8 @@ fiil-pods-pc/
 ├── settings_window.py      # 设置窗口（连接 / 界面 / 日志三页）
 ├── log_store.py            # 有上限的环形日志缓冲
 ├── overview.py             # 主界面状态总览的数据模型
-├── ui_theme.py             # 配色、字体、圆角与状态色
+├── ui_theme.py             # 语义色板、字号阶梯、间距阶梯
+├── ui_widgets.py           # 无边框自绘控件：卡片、分段选择器、开关
 ├── scroll_frame.py         # 可滚动容器（内容超高才出滚动条）
 ├── ui_state.py             # 窗口尺寸持久化
 ├── quick_controls.py       # 托盘与主窗口共用的控制目录 / 菜单模型
@@ -211,8 +213,8 @@ ACK 判定、多点连接状态机，以及托盘部分的控制目录、菜单�
 
 GUI 用 tkinter，三者都能跑。但有几处只在 Windows 上生效的路径，其他平台会静默跳过：
 
-- `app.py:789` 的 `ctypes.windll.shcore.SetProcessDpiAwareness(1)` 包在 `try/except` 里
-- `ble_worker.py:157` 用 `Get-PnpDevice` 查已配对设备名，失败时回退到广播名，不影响扫描
+- `app.py` 里的 `ctypes.windll.shcore.SetProcessDpiAwareness(1)` 包在 `try/except` 里
+- `ble_worker.py` 用 `Get-PnpDevice` 查已配对设备名，失败时回退到广播名，不影响扫描
 
 也就是说非 Windows 上**核心 BLE 功能可以跑，但已配对设备名兜底和高分屏 DPI 适配没有**。
 

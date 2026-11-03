@@ -1,12 +1,12 @@
 ; ============================================================================
-;  FiilPods PC 探针 — Inno Setup 安装脚本
+;  FIIL 耳机控制 — Inno Setup 安装脚本
 ;  编译： "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" build\installer.iss
-;  产物： dist\installer\FiilPodsPC_Setup_1.3.0.exe
+;  产物： dist\installer\FiilPodsPC_Setup_1.5.0.exe
 ; ============================================================================
 
-#define MyAppName "FiilPods PC 探针"
-#define MyAppVersion "1.4.0"
-#define MyAppPublisher "FiilPods PC"
+#define MyAppName "FIIL 耳机控制"
+#define MyAppVersion "1.5.0"
+#define MyAppPublisher "FIIL 耳机控制"
 #define MyAppExeName "FiilPodsPC.exe"
 #define MyAppId "{{8F3C2B1A-6D4E-4A97-9C55-2E7B1D0A4F63}"
 
@@ -16,7 +16,7 @@ AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppVerName={#MyAppName} {#MyAppVersion}
 AppPublisher={#MyAppPublisher}
-VersionInfoVersion=1.4.0.0
+VersionInfoVersion=1.5.0.0
 VersionInfoCompany={#MyAppPublisher}
 VersionInfoDescription={#MyAppName} 安装程序
 VersionInfoProductName={#MyAppName}
@@ -27,7 +27,7 @@ VersionInfoProductVersion={#MyAppVersion}
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 DefaultDirName={autopf}\FiilPodsPC
-DefaultGroupName=FiilPods PC
+DefaultGroupName=FIIL 耳机控制
 DisableProgramGroupPage=yes
 AllowNoIcons=yes
 

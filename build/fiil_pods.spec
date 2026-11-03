@@ -1,5 +1,5 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller 打包配置：FiilPods PC 探针（tkinter + bleak/WinRT）。
+"""PyInstaller 打包配置：FIIL 耳机控制（tkinter + bleak/WinRT）。
 
 构建： python -m PyInstaller --clean --noconfirm build\\fiil_pods.spec
 产物： dist\\FiilPodsPC\\FiilPodsPC.exe（目录模式，Inno Setup 再打成安装包）

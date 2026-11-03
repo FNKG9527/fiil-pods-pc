@@ -1,12 +1,12 @@
-"""FiilPods PC 探针 —— FIIL 耳机 BLE GATT 逆向与控制台（tkinter + Bleak）
+"""FIIL 耳机控制 —— FIIL 蓝牙耳机的 PC 控制台（tkinter + Bleak）
 
 运行：
     python app.py
 
 设计约束（来自任务书）：
-  * PC 程序是「协议调试探针」，不是最终产品。
-  * 每一行发送/接收的字节都要显示来源与响应，供 Android 模块复用。
-  * 无法验证的控制功能只保留在「原始 Hex 控制台」，不进入语义化按钮。
+  * 界面面向普通用户，日常操作（降噪 / 低延迟 / 提示音量）必须一屏可达。
+  * 每一行发送/接收的字节仍要显示来源与响应，供 Android 模块复用。
+  * 无法验证的控制功能只保留在「高级工具 → 原始 Hex」，不进入语义化控件。
 """
 
 from __future__ import annotations
@@ -25,6 +25,7 @@ import overview as ov
 import settings as st
 import ui_state
 import ui_theme as theme
+import ui_widgets as ui
 from ble_worker import BleWorker, Command, Event
 from fiil_protocol import MafMode
 from log_store import LogStore
@@ -33,8 +34,19 @@ from scroll_frame import ScrollFrame
 from tray_support import TrayIcon, build_menu_items, load_tray_backend
 from window_lifecycle import MainThreadDispatcher, WindowLifecycle
 
-APP_TITLE = "FiilPods PC 探针 — FIIL 耳机 BLE 逆向控制台"
-APP_VERSION = "1.4.0"
+#: 产品名：窗口标题、顶栏、托盘提示、退出确认都从这里取，改名只需改这一行。
+APP_NAME = "FIIL 耳机控制"
+#: 副标题：一句话说清它是干什么的，比一串技术名词好懂。
+APP_SUBTITLE = "蓝牙耳机控制台"
+#: 兼容旧引用；进程名与安装包仍叫 FiilPodsPC（改了会丢已记住的耳机地址与升级链）。
+APP_TITLE = APP_NAME
+#: 卡片里「小标题 + 控件」那一排的小标题列宽（像素）。按字符宽度算会裁字。
+SUB_LABEL_WIDTH = 56
+#: 一行开关左侧文字的列宽（像素），三行滑块因此能竖直对齐。
+SWITCH_LABEL_WIDTH = 78
+#: 状态总览的列数。七项按两列排（4 行），按三列排会剩两格空位。
+OVERVIEW_COLUMNS = 2
+APP_VERSION = "1.5.0"
 
 
 def _app_dir() -> Path:
@@ -54,7 +66,7 @@ WINDOW_FILE = _app_dir() / "window.json"
 class App:
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
-        self.root.title(f"{APP_TITLE}  v{APP_VERSION}")
+        self.root.title(f"{APP_NAME}  v{APP_VERSION}")
 
         # 设置先加载：窗口尺寸、扫描超时等都取决于它
         self.settings, setting_warnings = st.load(SETTINGS_FILE)
@@ -97,7 +109,7 @@ class App:
             lambda exc: self._append("err", "", f"!! 托盘回调异常：{exc!r}"),
         )
         backend = load_tray_backend()
-        self.tray = TrayIcon(backend, APP_TITLE, self._on_tray_action)
+        self.tray = TrayIcon(backend, f"{APP_NAME}  v{APP_VERSION}", self._on_tray_action)
         self.settings_window = None
 
         self._build_ui()
@@ -147,184 +159,195 @@ class App:
 
     # ------------------------------------------------------------------ UI
     def _build_ui(self) -> None:
-        # v1.4.0 布局：深色品牌条 + 紧凑连接条 + 左右双栏。
-        # 原来是三层 LabelFrame（"① 设备连接" 带边框 + 两行控件）占 93px，
-        # 现在合成一条 34px 的品牌条和一条 32px 的连接行，省下 27px 给内容区。
-        pad = {"padx": theme.SPACE["lg"], "pady": theme.SPACE["md"]}
+        """v1.5.0 版式：一条白色标题条 + 一条连接条 + 左右双栏。
+
+        与 v1.4.0 的差别只在视觉语言：深色品牌带、每张卡片的 3px 彩色竖条、ttk 立体
+        按钮全部退场，改用中性灰阶 + 1px 描边 + 自绘分段器/开关。控件名与事件处理
+        （_handle_event / 各 _on_set_*）一行没动，界面只是这些属性的另一种画法。
+        """
+        self._apply_ttk_style()
+        self.root.configure(bg=theme.color("bg"))
 
         self._build_header()
         self._build_connect_bar()
 
         # ---- 主体：左控制 / 右状态总览 ----
-        body = ttk.Frame(self.root)
-        body.pack(fill=tk.BOTH, expand=True, **pad)
+        body = tk.Frame(self.root, bg=theme.color("bg"))
+        body.pack(fill=tk.BOTH, expand=True,
+                  padx=theme.SPACE["xl"], pady=theme.SPACE["sm"])
 
         left = ScrollFrame(body, width=theme.LEFT_PANE_WIDTH)
-        left.pack(side=tk.LEFT, fill=tk.Y, padx=(0, theme.SPACE["lg"]))
-        # 左栏 7 个面板堆起来仍会超过窗口高度，套滚动容器：
-        # 放得下时无滚动条，放不下时出现竖向滚动条（v1.3.x 已如此，保留）。
-        left.pack_propagate(False)
+        left.pack(side=tk.LEFT, fill=tk.Y)
+        # 1120x720 下左栏四张卡正好一屏放完（实测内容 559px / 视口 561px），不出滚动条；
+        # 窗口缩到最小高度 620 时就放不下了，所以仍套滚动容器兜底。
         self.left_scroll = left
 
-        right = ttk.Frame(body)
-        right.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        right = tk.Frame(body, bg=theme.color("bg"))
+        right.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(theme.SPACE["xl"], 0))
 
         self._build_left(left.body)
         self._build_right(right)
 
         # ---- 底部状态栏 ----
-        self.status = tk.StringVar(value="就绪。先点「扫描设备」，选中 FIIL 耳机后连接。")
+        self.status = tk.StringVar(value="就绪 · 先扫描设备，选中 FIIL 耳机后连接")
         bar = tk.Label(self.root, textvariable=self.status, anchor=tk.W,
-                       bg=theme.color("surface"), fg=theme.color("muted"),
+                       bg=theme.color("bg"), fg=theme.color("faint"),
                        font=(theme.FONT_UI, theme.FONT_SIZE_SMALL),
-                       padx=theme.SPACE["lg"], pady=theme.SPACE["sm"],
-                       highlightthickness=1, highlightbackground=theme.color("border_soft"))
+                       padx=theme.SPACE["xl"], pady=theme.SPACE["sm"])
         bar.pack(fill=tk.X, side=tk.BOTTOM)
 
+        # 自绘控件不持有真值：BooleanVar / StringVar 仍是唯一真值源，控件靠 trace 跟随。
+        # 这样托盘、写后读回校验、掉线清空三条既有链路都不用改一行。
+        for var in (self.maf_var, self.ll_var, self.tone_var):
+            var.trace_add("write", lambda *_: self._refresh_control_states())
+        self.ldac_lock_var.trace_add("write", lambda *_: self._sync_lock_label())
+        self._refresh_control_states()
+
+    def _apply_ttk_style(self) -> None:
+        """让 ttk 的底色跟上主题。
+
+        ttk.Frame 默认画系统灰（#f0f0f0），与卡片的纯白撞在一起会显脏；
+        这里只改底色与 Notebook 页签的配色，Combobox / Spinbox 仍用系统原生绘制，
+        保证键盘与无障碍行为不变。
+        """
+        try:
+            style = ttk.Style()
+            style.configure("TFrame", background=theme.color("bg"))
+            style.configure("TNotebook", background=theme.color("bg"), borderwidth=0)
+            style.configure("TNotebook.Tab", padding=(theme.SPACE["lg"], theme.SPACE["sm"]),
+                            font=(theme.FONT_UI, theme.FONT_SIZE_BASE))
+        except tk.TclError:
+            pass
+
     def _build_header(self) -> None:
-        """深色品牌条：给界面一个视觉锚点，也是「素」的主要解药。"""
+        """白色标题条：左边品牌名 + 版本，右边三个低调文字按钮。
+
+        去掉深色带与 2px 亮蓝分割线后，界面从「一块深蓝压着一堆灰框」变成一张
+        干净的白纸；层次靠 1px 浅灰分界线，不靠颜色。
+        """
         head = tk.Frame(self.root, bg=theme.color("header_bg"))
         head.pack(fill=tk.X, side=tk.TOP)
 
         inner = tk.Frame(head, bg=theme.color("header_bg"))
         inner.pack(fill=tk.X, padx=theme.SPACE["xl"], pady=theme.SPACE["md"])
 
-        tk.Label(inner, text="FIIL", bg=theme.color("header_bg"),
+        tk.Label(inner, text=APP_NAME, bg=theme.color("header_bg"),
                  fg=theme.color("header_text"),
                  font=(theme.FONT_UI, theme.FONT_SIZE_BRAND, "bold")).pack(side=tk.LEFT)
-        tk.Label(inner, text="  蓝牙控制台", bg=theme.color("header_bg"),
+        tk.Label(inner, text=APP_SUBTITLE, bg=theme.color("header_bg"),
                  fg=theme.color("header_muted"),
-                 font=(theme.FONT_UI, theme.FONT_SIZE_BASE)).pack(side=tk.LEFT)
+                 font=(theme.FONT_UI, theme.FONT_SIZE_SMALL)).pack(
+            side=tk.LEFT, padx=(theme.SPACE["md"], 0))
         tk.Label(inner, text=f"v{APP_VERSION}", bg=theme.color("header_bg"),
                  fg=theme.color("header_muted"),
-                 font=(theme.FONT_MONO, theme.FONT_SIZE_SMALL)).pack(side=tk.LEFT,
-                                                                   padx=(theme.SPACE["md"], 0))
+                 font=theme.mono_font(theme.FONT_SIZE_SMALL)).pack(
+            side=tk.LEFT, padx=(theme.SPACE["md"], 0))
 
-        # 右侧动作按钮：挂在深色条上，主区域就不再被三个按钮占一行
-        for text, cmd, padx in (
-            ("退出", self.request_exit, (theme.SPACE["sm"], 0)),
-            ("后台运行", self.hide_to_tray, (theme.SPACE["sm"], 0)),
-            ("⚙ 设置", self.open_settings, (0, 0)),
-        ):
-            tk.Button(
-                inner, text=text, command=cmd,
-                bg=theme.color("header_bg"), fg=theme.color("header_muted"),
-                activebackground=theme.color("accent"),
-                activeforeground=theme.color("header_text"),
-                relief=tk.FLAT, borderwidth=0, highlightthickness=0,
-                font=(theme.FONT_UI, theme.FONT_SIZE_BASE),
-                padx=theme.SPACE["md"], pady=theme.SPACE["xs"], cursor="hand2",
-            ).pack(side=tk.RIGHT, padx=padx)
+        for text, cmd in (("退出", self.request_exit),
+                          ("后台运行", self.hide_to_tray),
+                          ("设置", self.open_settings)):
+            ui.QuietButton(inner, text, cmd).pack(side=tk.RIGHT, padx=(theme.SPACE["sm"], 0))
 
-        # 分离线：深色条与浅色主体之间的一道细边
-        tk.Frame(self.root, bg=theme.color("accent"), height=2).pack(fill=tk.X)
+        tk.Frame(self.root, bg=theme.color("border_soft"), height=1).pack(fill=tk.X)
 
     def _build_connect_bar(self) -> None:
-        """设备连接条：扫描 / 选择 / 连接 / 状态胶囊 + 直连地址。"""
+        """设备连接条：扫描 / 选择 / 连接 / 断开 + 状态胶囊，第二行是直连地址。"""
         bar = tk.Frame(self.root, bg=theme.color("card"),
-                       highlightthickness=1, highlightbackground=theme.color("border_soft"))
-        bar.pack(fill=tk.X, padx=theme.SPACE["lg"], pady=(theme.SPACE["md"], theme.SPACE["sm"]))
+                       highlightthickness=1,
+                       highlightbackground=theme.color("border"))
+        bar.pack(fill=tk.X, padx=theme.SPACE["xl"], pady=(theme.SPACE["md"], 0))
 
-        row = ttk.Frame(bar)
-        row.pack(fill=tk.X, padx=theme.SPACE["md"], pady=theme.SPACE["sm"])
+        row = tk.Frame(bar, bg=theme.color("card"))
+        row.pack(fill=tk.X, padx=theme.PANEL_PADX, pady=(theme.PANEL_PADY, theme.SPACE["sm"]))
 
-        ttk.Button(row, text="扫描设备", command=self._on_scan, width=9).pack(side=tk.LEFT)
-        self.cmb_dev = ttk.Combobox(row, width=40, state="readonly",
+        ui.QuietButton(row, "扫描设备", self._on_scan).pack(side=tk.LEFT)
+        self.cmb_dev = ttk.Combobox(row, width=38, state="readonly",
                                     font=(theme.FONT_UI, theme.FONT_SIZE_BASE))
         self.cmb_dev.pack(side=tk.LEFT, padx=theme.SPACE["md"])
-        self.btn_conn = ttk.Button(row, text="连接", command=self._on_connect, width=6)
+        # 主操作用实心蓝：整屏只有这一个按钮是蓝的，视线自然落到「连接」上
+        self.btn_conn = ui.QuietButton(row, "连接", self._on_connect, primary=True)
         self.btn_conn.pack(side=tk.LEFT)
-        ttk.Button(row, text="断开", command=self._on_disconnect, width=6).pack(
-            side=tk.LEFT, padx=theme.SPACE["sm"])
+        ui.QuietButton(row, "断开", self._on_disconnect).pack(
+            side=tk.LEFT, padx=(theme.SPACE["sm"], 0))
 
-        # 状态胶囊：用 Label 模拟，避免 ttk 主题下 Button 无法着色的限制
-        self.lbl_state = tk.Label(row, text="未连接", fg=theme.color("header_text"),
-                                  bg=theme.color("idle"),
-                                  padx=theme.SPACE["lg"], pady=theme.SPACE["xs"],
-                                  font=(theme.FONT_UI, theme.FONT_SIZE_BASE, "bold"))
-        self.lbl_state.pack(side=tk.LEFT, padx=(theme.SPACE["md"], 0))
+        # 状态胶囊：浅底 + 同色文字（不是色块压白字）。整屏唯一的实心色块留给
+        # 「连接」按钮，状态只在需要时轻轻亮一下，界面才不会又变回一块调色板。
+        # 仍是 tk.Label —— _handle_event 里直接 configure(bg=/fg=) 换色，
+        # 换成自绘控件反而要多一条同步链路。
+        self.lbl_state = tk.Label(row, text="未连接", fg=theme.color("muted"),
+                                  bg=theme.color("card_alt"),
+                                  padx=theme.SPACE["lg"], pady=theme.SPACE["xs"] - 1,
+                                  font=(theme.FONT_UI, theme.FONT_SIZE_SMALL, "bold"))
+        self.lbl_state.pack(side=tk.RIGHT)
 
         # ---- 直连地址（扫描不到时的逃生通道）----
-        # 实测：FIIL 双模耳机被经典蓝牙占用时不再发 BLE 广播，扫描列表里根本没有它。
-        # 但它仍然可以用 BLE 地址直连，所以留一个手填入口，不用等广播。
-        row2 = ttk.Frame(bar)
-        row2.pack(fill=tk.X, padx=theme.SPACE["md"], pady=(0, theme.SPACE["sm"]))
-        ttk.Label(row2, text="直连地址", foreground=theme.color("muted")).pack(side=tk.LEFT)
+        # 实测：FIIL 双模耳机被经典蓝牙占用时不再发 BLE 广播，但它仍可用地址直连。
+        row2 = tk.Frame(bar, bg=theme.color("card"))
+        row2.pack(fill=tk.X, padx=theme.PANEL_PADX, pady=(0, theme.PANEL_PADY))
+        tk.Label(row2, text="直连地址", bg=theme.color("card"), fg=theme.color("muted"),
+                 font=(theme.FONT_UI, theme.FONT_SIZE_SMALL)).pack(side=tk.LEFT)
         self.var_addr = tk.StringVar(value="")
-        ttk.Entry(row2, textvariable=self.var_addr, width=20,
-                  font=(theme.FONT_MONO, theme.FONT_SIZE_BASE)).pack(
-            side=tk.LEFT, padx=(theme.SPACE["sm"], theme.SPACE["sm"]))
-        ttk.Button(row2, text="按地址连接", command=self._on_connect_addr,
-                   width=10).pack(side=tk.LEFT)
-        ttk.Label(
-            row2,
-            text="耳机不出现在扫描列表时用；上次连过的地址会自动记住",
-            foreground=theme.color("faint"),
-            font=(theme.FONT_UI, theme.FONT_SIZE_SMALL),
-        ).pack(side=tk.LEFT, padx=theme.SPACE["md"])
-
-    def _card(self, parent: Any, title: str, tone: str = "accent") -> tk.Frame:
-        """建一张带左侧色条的白底卡片，返回放控件的内容区。
-
-        为什么不用 ttk.LabelFrame：Windows 的 vista 主题给 LabelFrame 画的是
-        带凹槽的方框，七个一模一样的灰框叠在一起就是「素」的观感来源。
-        换成白底卡片 + 彩色竖条后，每张卡片有语义色（电量=绿、降噪=蓝、低延迟=橙、
-        原始数据=灰），视觉上能一眼分区，内边距也能自己控，比 LabelFrame 省 8~10px。
-        """
-        card = tk.Frame(parent, bg=theme.color("card"),
-                        highlightthickness=1, highlightbackground=theme.color("border_soft"))
-        card.pack(fill=tk.X, pady=(0, theme.PANEL_GAP))
-
-        tk.Frame(card, bg=theme.color(tone), width=3).pack(side=tk.LEFT, fill=tk.Y)
-
-        inner = tk.Frame(card, bg=theme.color("card"))
-        inner.pack(side=tk.LEFT, fill=tk.BOTH, expand=True,
-                   padx=theme.PANEL_PADX, pady=theme.PANEL_PADY)
-
-        head = tk.Frame(inner, bg=theme.color("card"))
-        head.pack(fill=tk.X, pady=(0, theme.SPACE["sm"]))
-        tk.Label(head, text=title, bg=theme.color("card"), fg=theme.color("text"),
-                 font=(theme.FONT_UI, theme.FONT_SIZE_TITLE, "bold"),
-                 anchor=tk.W).pack(side=tk.LEFT)
-        #: 卡片标题行右侧的挂载点，供需要额外按钮的卡片使用
-        self._card_head = head
-
-        body = tk.Frame(inner, bg=theme.color("card"))
-        body.pack(fill=tk.X)
-        return body
-
-    def _note(self, parent: Any, text: str, tone: str = "faint",
-              wrap: int | None = None) -> None:
-        """卡片脚注：小字、淡色、自动换行。
-
-        wrap 默认按左栏宽度算；右栏的卡片宽得多，传 None 会让脚注被折得很窄、
-        右边留一大片空白，所以铺在右栏时要显式给更大的 wraplength。
-        """
-        tk.Label(parent, text=text, bg=theme.color("card"), fg=theme.color(tone),
-                 font=(theme.FONT_UI, theme.FONT_SIZE_SMALL),
-                 justify=tk.LEFT, anchor=tk.W,
-                 wraplength=wrap if wrap is not None else theme.LEFT_PANE_WIDTH - 46).pack(
-            fill=tk.X, pady=(theme.SPACE["sm"], 0))
-
-    def _readback(self, parent: Any, var: tk.StringVar) -> None:
-        """「读回 xx」小标签组，颜色用品牌蓝。"""
-        tk.Label(parent, text="读回", bg=theme.color("card"), fg=theme.color("faint"),
+        ttk.Entry(row2, textvariable=self.var_addr, width=18,
+                  font=theme.mono_font()).pack(side=tk.LEFT, padx=theme.SPACE["sm"])
+        ui.QuietButton(row2, "按地址连接", self._on_connect_addr).pack(side=tk.LEFT)
+        tk.Label(row2, text="耳机不出现在扫描列表时用；上次连过的地址会自动记住",
+                 bg=theme.color("card"), fg=theme.color("faint"),
                  font=(theme.FONT_UI, theme.FONT_SIZE_SMALL)).pack(
-            side=tk.LEFT, padx=(theme.SPACE["md"], theme.SPACE["xs"]))
-        tk.Label(parent, textvariable=var, bg=theme.color("card"),
-                 fg=theme.color("accent"),
-                 font=(theme.FONT_UI, theme.FONT_SIZE_BASE, "bold")).pack(side=tk.LEFT)
+            side=tk.LEFT, padx=theme.SPACE["md"])
 
-    def _build_left(self, parent: ttk.Frame) -> None:
+    # -- 界面小工具 -----------------------------------------------------------
+    def _readback(self, parent: Any, var: tk.StringVar, *,
+                  side: str = tk.LEFT, padx: int = 0,
+                  grid_column: int | None = None) -> tk.Label:
+        """耳机真实回报值：小字、淡蓝，提示「这是读回来的，不是你点的」。
+
+        父容器用 grid 排布时传 grid_column（pack 和 grid 不能在同一个容器里混用）；
+        不传就按 pack(side=...) 放在旁边。
+        """
+        lbl = tk.Label(parent, textvariable=var, bg=theme.color("card"),
+                       fg=theme.color("accent"),
+                       font=(theme.FONT_UI, theme.FONT_SIZE_SMALL), anchor=tk.W)
+        if grid_column is None:
+            lbl.pack(side=side, padx=padx)
+        else:
+            lbl.grid(row=0, column=grid_column, sticky="e", padx=padx)
+        return lbl
+
+    def _switch_row(self, parent: Any, text: str, var_on: tk.BooleanVar,
+                    state_var: tk.StringVar, command: Any) -> Any:
+        """一行开关：左文字 + 胶囊滑块，右读回值。
+
+        var_on 仍是 tk.BooleanVar —— 它是整个程序唯一的真值源（托盘、写后校验、
+        掉线回滚都读写它）。这里先把变量改掉再回调，既有的 _on_set_* 才读得到新值。
+        """
+        row = tk.Frame(parent, bg=theme.color("card"))
+        row.pack(fill=tk.X, pady=(0, theme.SPACE["sm"]))
+
+        def on_click(on: bool) -> None:
+            var_on.set(bool(on))
+            command()
+
+        # 文字列按像素锁宽：三行开关的滑块才能竖直对齐（「LDAC 高清」比另外两个长）
+        toggle = ui.Toggle(row, text, command=on_click, label_width=SWITCH_LABEL_WIDTH)
+        toggle.pack(side=tk.LEFT)
+        # 变量被别处改动（读回 / 托盘 / 未连接回滚）时，滑块跟着动
+        var_on.trace_add("write", lambda *_, v=var_on, w=toggle: w.set(bool(v.get())))
+        self._readback(row, state_var, side=tk.RIGHT)
+        return toggle
+
+    def _build_left(self, parent: Any) -> None:
+        wrap = theme.LEFT_PANE_WIDTH - 70
+
         # ---- 电量 ----
-        body = self._card(parent, "电量", "ok")
-        ttk.Button(self._card_head, text="刷新", width=5,
-                   command=self._on_refresh_all).pack(side=tk.RIGHT)
+        card = ui.Card(parent, "电量", wrap=wrap)
+        card.pack(fill=tk.X, pady=(0, theme.PANEL_GAP))
+        ui.QuietButton(card.actions, "刷新", self._on_refresh_all).pack(side=tk.RIGHT)
+        card.actions.pack(side=tk.RIGHT)
 
-        grid = tk.Frame(body, bg=theme.color("card"))
+        grid = tk.Frame(card.body, bg=theme.color("card"))
         grid.pack(fill=tk.X)
         # 竖排（标签在上、数值在下）而不是「标签 数值 标签 数值」横排：
-        # 横排时 3 组在 430px 宽度里放不下，第三组的数字会被父容器裁掉。
+        # 横排时 3 组在 420px 宽度里放不下，第三组的数字会被父容器裁掉。
         for col in range(3):
             grid.columnconfigure(col, weight=1, uniform="bat")
 
@@ -333,208 +356,219 @@ class App:
         self.bat_bars: dict[str, tk.Canvas] = {}
         for i, (key, label) in enumerate((("left", "左耳"), ("right", "右耳"), ("case", "充电盒"))):
             cell = tk.Frame(grid, bg=theme.color("card"))
-            cell.grid(row=0, column=i, sticky="nsew", padx=(0, theme.SPACE["sm"]))
+            cell.grid(row=0, column=i, sticky="nsew", padx=(0, theme.SPACE["md"]))
             lbl = tk.Label(cell, text=label, bg=theme.color("card"),
-                           fg=theme.color("muted"),
+                           fg=theme.color("faint"),
                            font=(theme.FONT_UI, theme.FONT_SIZE_SMALL), anchor=tk.W)
             lbl.pack(fill=tk.X)
             self.bat_labels[key] = lbl
             v = tk.StringVar(value="--")
             self.bat_vars[key] = v
-            tk.Label(cell, textvariable=v, bg=theme.color("card"),
-                     fg=theme.color("ok"), font=theme.value_font(),
-                     anchor=tk.W).pack(fill=tk.X)
-            # 数值旁边配一条 4px 的进度条：纯数字太「素」，一根彩色细条能把
-            # 「电量」这个读数变成一眼可扫的图形。Canvas 自绘是因为 ttk.Progressbar
-            # 在 vista 主题下强制 20px 高且带边框，压不到这么薄。
-            bar = tk.Canvas(cell, height=4, bg=theme.color("card_alt"),
+            tk.Label(cell, textvariable=v, bg=theme.color("card"), fg=theme.color("text"),
+                     font=theme.value_font(), anchor=tk.W).pack(fill=tk.X)
+            # 3px 细条：纯数字太干，一根进度条把「还剩多少」变成一眼可扫的图形。
+            # Canvas 自绘是因为 ttk.Progressbar 在 vista 主题下强制 20px 高且带边框。
+            bar = tk.Canvas(cell, height=4, bg=theme.color("track"),
                             highlightthickness=0, bd=0)
             bar.pack(fill=tk.X, pady=(theme.SPACE["xs"], 0))
             self.bat_bars[key] = bar
 
         # ---- 降噪模式 MAF ----
-        body = self._card(parent, "降噪模式 MAF", "accent")
-        btn_row = tk.Frame(body, bg=theme.color("card"))
-        btn_row.pack(fill=tk.X)
+        card = ui.Card(parent, "降噪模式", hint="MAF", wrap=wrap)
+        card.pack(fill=tk.X, pady=(0, theme.PANEL_GAP))
 
         self.maf_var = tk.StringVar(value="--")
         # 五档全部实机验证（exp_maf_five.py → docs/evidence/maf_five_20261025.txt）：
         # 逐档 SET 0→4，ACK 均成功，@3.0s 读回均等于写入值。
         # 文案用 FIIL+ 原文（关闭/降噪/开放/兼听/风中），不用「监听/自适应」等外部叫法。
-        modes = [
-            (MafMode.OFF, "关闭"),
-            (MafMode.NOISE_CANCEL, "降噪"),
-            (MafMode.OPEN, "开放"),
-            (MafMode.LISTEN, "兼听"),
-            (MafMode.WIND, "风中"),
-        ]
-        for m, label in modes:
-            ttk.Button(btn_row, text=label, width=6,
-                       command=lambda mm=m: self._on_set_maf(mm)).pack(
-                side=tk.LEFT, padx=(0, theme.SPACE["xs"]))
-        self._readback(btn_row, self.maf_var)
+        mrow = tk.Frame(card.body, bg=theme.color("card"))
+        mrow.pack(fill=tk.X)
+        self.maf_seg = ui.Segmented(
+            mrow,
+            ((int(MafMode.OFF), "关闭"),
+             (int(MafMode.NOISE_CANCEL), "降噪"),
+             (int(MafMode.OPEN), "开放"),
+             (int(MafMode.LISTEN), "兼听"),
+             (int(MafMode.WIND), "风中")),
+            command=self._on_pick_maf)
+        self.maf_seg.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        self._readback(mrow, self.maf_var, padx=(theme.SPACE["md"], 0))
+        card.note("五档均已实测通过，切换约 2s 生效。")
 
-        self._note(body, "五档均已实测通过，切换约 2s 生效。")
-
-        # ---- 模式开关（影院 / 畅连 / LDAC 三个独立开关并作一行一组）----
-        # 三者都是「勾选框 + 读回值」的同构结构，分三张卡片会各多出 30px 标题与
-        # 内边距；合并成一张卡后省下约 90px 竖向空间，语义上也确实同属「开关类」。
-        body = self._card(parent, "模式开关", "accent")
+        # ---- 模式开关（影院 / 畅连 / LDAC）----
+        # 三者都是「开关 + 读回值」的同构结构，分三张卡片会各多出标题与内边距，
+        # 合并成一张既省竖向空间，语义上也确实同属「开关类」。
+        card = ui.Card(parent, "模式开关", wrap=wrap)
+        card.pack(fill=tk.X, pady=(0, theme.PANEL_GAP))
 
         self.cinema_on = tk.BooleanVar(value=False)
         self.cinema_state = tk.StringVar(value="--")
-        crow = tk.Frame(body, bg=theme.color("card"))
-        crow.pack(fill=tk.X)
-        self.chk_cinema = ttk.Checkbutton(crow, text="影院模式", variable=self.cinema_on,
-                                          command=self._on_set_cinema)
-        self.chk_cinema.pack(side=tk.LEFT)
-        self._readback(crow, self.cinema_state)
+        self.chk_cinema = self._switch_row(card.body, "影院模式", self.cinema_on,
+                                           self.cinema_state, self._on_set_cinema)
 
         self.mp_on = tk.BooleanVar(value=False)
         self.mp_state = tk.StringVar(value="--")
-        mrow = tk.Frame(body, bg=theme.color("card"))
-        mrow.pack(fill=tk.X, pady=(theme.SPACE["xs"], 0))
-        self.chk_mp = ttk.Checkbutton(mrow, text="蓝牙畅连", variable=self.mp_on,
-                                      command=self._on_set_multipoint)
-        self.chk_mp.pack(side=tk.LEFT)
-        self._readback(mrow, self.mp_state)
+        self.chk_mp = self._switch_row(card.body, "蓝牙畅连", self.mp_on,
+                                       self.mp_state, self._on_set_multipoint)
 
         self.ldac_on = tk.BooleanVar(value=False)
         self.ldac_state = tk.StringVar(value="--")
-        drow = tk.Frame(body, bg=theme.color("card"))
-        drow.pack(fill=tk.X, pady=(theme.SPACE["xs"], 0))
-        self.chk_ldac = ttk.Checkbutton(drow, text="LDAC 高清", variable=self.ldac_on,
-                                        command=self._on_set_ldac)
-        self.chk_ldac.pack(side=tk.LEFT)
-        self._readback(drow, self.ldac_state)
+        self.chk_ldac = self._switch_row(card.body, "LDAC 高清", self.ldac_on,
+                                         self.ldac_state, self._on_set_ldac)
 
-        # LDAC 未激活时的告警行：平时是空字符串，不占高度（pack_forget 会被反复触发，
-        # 用空文本更省事，两行说明的空 Label 在紧凑布局里也就 2px）
+        # 未激活时的告警：平时是空字符串。用一个始终存在的容器包住，只显隐里面的
+        # 标签，避免反复 pack/pack_forget 把后面脚注的顺序打乱。
+        self._lock_box = tk.Frame(card.body, bg=theme.color("card"))
+        self._lock_box.pack(fill=tk.X)
         self.ldac_lock_var = tk.StringVar(value="")
         self.lbl_ldac_lock = tk.Label(
-            body, textvariable=self.ldac_lock_var, bg=theme.color("card_alt"),
+            self._lock_box, textvariable=self.ldac_lock_var, bg=theme.color("warn_soft"),
             fg=theme.color("warn"), font=(theme.FONT_UI, theme.FONT_SIZE_SMALL),
-            justify=tk.LEFT, anchor=tk.W,
-            wraplength=theme.LEFT_PANE_WIDTH - 60,
-            padx=theme.SPACE["sm"], pady=theme.SPACE["xs"])
-        self.lbl_ldac_lock.pack(fill=tk.X, pady=(theme.SPACE["sm"], 0))
+            justify=tk.LEFT, anchor=tk.W, wraplength=wrap,
+            padx=theme.SPACE["md"], pady=theme.SPACE["sm"])
+        self._lock_shown = False
 
-        self._note(body, "畅连切换会断链 10~20s 后自动重连；LDAC 需先在手机 App 激活，"
-                         "与低延迟互斥。")
+        card.note("畅连切换会断链 10~20s 后自动重连；LDAC 需先在手机 App 激活，"
+                  "与低延迟互斥。")
 
-        # ---- 低延迟 ----
-        body = self._card(parent, "低延迟模式", "warn")
-        lrow = tk.Frame(body, bg=theme.color("card"))
-        lrow.pack(fill=tk.X)
+        # ---- 声音（低延迟 + 提示音量合一张卡）----
+        # 两个都是「一行分段器 + 读回值」的同构结构，分成两张卡会各多出一层卡片
+        # 描边、一个标题行和一份内边距；合起来左栏正好排满一屏，不用滚动。
+        card = ui.Card(parent, "声音", wrap=wrap)
+        # 最后一张卡不再留底部间隔：它下面是「高级工具」，那里已经有一段 pady
+        card.pack(fill=tk.X)
 
         self.ll_var = tk.StringVar(value="--")
-        self.ll_btns: dict[int, ttk.Button] = {}
-        # Mate 机型（含本机 Key Max）只有 0=关闭 / 1=开启两档 —— 实测 SET 2/3 被耳机拒绝。
-        # 按钮先按 Mate 两档建；若读回出现 2/3（说明是 GAIA 机型）再动态补上音乐/视频。
-        for val, label in ((0, "关闭"), (1, "开启（游戏）")):
-            b = ttk.Button(lrow, text=label, width=11,
-                           command=lambda v=val: self._on_set_low_latency(v))
-            b.pack(side=tk.LEFT, padx=(0, theme.SPACE["xs"]))
-            self.ll_btns[val] = b
-        self._readback(lrow, self.ll_var)
-
-        self._note(body, "Mate 机型只有两档，下发音乐/视频会被 ACK 拒绝（不是没生效）。", "warn")
-
-        # ---- 语音提示音量 ----
-        body = self._card(parent, "语音提示音量", "accent")
-        trow = tk.Frame(body, bg=theme.color("card"))
-        trow.pack(fill=tk.X)
         self.tone_var = tk.StringVar(value="--")
-        self.tone_btns: dict[int, ttk.Button] = {}
+
+        def sub_row(label: str, var: tk.StringVar,
+                    row_pady: int) -> tuple[tk.Frame, tk.Frame]:
+            """一行：[分组名] [分段器] [读回]，返回 (整行, 分段器专用格)。
+
+            分组名列宽用 grid 的 minsize 锁成像素：按字符宽（width=5）算只有 34px，
+            「提示音量」自然宽 44px，会把它裁掉 9px。也不能用 pack_propagate(False)
+            的容器 Frame —— 那种容器不指定 height 时高度只有 1px，文字会被压扁。
+            """
+            row = tk.Frame(card.body, bg=theme.color("card"))
+            row.pack(fill=tk.X, pady=(row_pady, 0))
+            row.columnconfigure(0, minsize=SUB_LABEL_WIDTH)
+            row.columnconfigure(1, weight=1)
+            tk.Label(row, text=label, bg=theme.color("card"), fg=theme.color("muted"),
+                     font=(theme.FONT_UI, theme.FONT_SIZE_SMALL), anchor=tk.W).grid(
+                row=0, column=0, sticky="w")
+            cell = tk.Frame(row, bg=theme.color("card"))
+            cell.grid(row=0, column=1, sticky="ew")
+            self._readback(row, var, grid_column=2, padx=(theme.SPACE["md"], 0))
+            return row, cell
+
+        lrow, lcell = sub_row("低延迟", self.ll_var, 0)
+        self.ll_seg = ui.Segmented(lcell, ((0, "关闭"), (1, "开启")),
+                                   command=self._on_set_low_latency)
+        self.ll_seg.pack(fill=tk.X)
+        # Mate 机型（含本机 Key Max）只有 0=关闭 / 1=开启两档 —— 实测 SET 2/3 被耳机拒绝。
+        # 先按两档建；读到 2/3（GAIA 机型）时由 _ensure_ll_buttons 动态补上音乐/视频。
+        self.ll_btns: dict[int, Any] = dict(self.ll_seg.cells)
+
+        _trow, tcell = sub_row("提示音量", self.tone_var, theme.SPACE["md"])
         # 线值反序：0=高 / 1=中 / 2=低 / 3=静音（FIIL 原文 f43_select_operate_volume）
-        for val, label in ((0, "高"), (1, "中"), (2, "低"), (3, "静音")):
-            b = ttk.Button(trow, text=label, width=6,
-                           command=lambda v=val: self._on_set_tone(v))
-            b.pack(side=tk.LEFT, padx=(0, theme.SPACE["xs"]))
-            self.tone_btns[val] = b
-        self._readback(trow, self.tone_var)
+        self.tone_seg = ui.Segmented(
+            tcell, ((0, "高"), (1, "中"), (2, "低"), (3, "静音")),
+            command=self._on_set_tone)
+        self.tone_seg.pack(fill=tk.X)
+        self.tone_btns: dict[int, Any] = dict(self.tone_seg.cells)
 
-    def _build_right(self, parent: ttk.Frame) -> None:
-        """右侧：状态总览卡片。
+        card.note("Mate 机型低延迟只有两档，下发音乐/视频会被 ACK 拒绝（不是没生效）。")
 
-        v1.2.0 把原来的「收发日志 / 解析结果」两个标签页整个搬进了设置窗口的
-        「日志」页 —— 主窗口右侧改成一眼能看完的状态总览，不用再切标签。
+        self._refresh_control_states()
+
+    def _build_right(self, parent: Any) -> None:
+        """右侧：状态总览 + 高级工具。
+
+        v1.2.0 起「收发日志 / 解析结果」两个标签页已搬进设置窗口的日志页，
+        主窗口右侧只留一眼看完的状态表，不用再切标签。
         """
         box = tk.Frame(parent, bg=theme.color("card"),
-                       highlightthickness=1, highlightbackground=theme.color("border_soft"))
+                       highlightthickness=1, highlightbackground=theme.color("border"))
         box.pack(fill=tk.BOTH, expand=True)
 
         head = tk.Frame(box, bg=theme.color("card"))
-        head.pack(fill=tk.X, padx=theme.SPACE["lg"], pady=(theme.SPACE["md"], theme.SPACE["sm"]))
+        head.pack(fill=tk.X, padx=theme.PANEL_PADX,
+                  pady=(theme.PANEL_PADY, theme.SPACE["md"]))
         tk.Label(head, text="状态总览", bg=theme.color("card"), fg=theme.color("text"),
                  font=(theme.FONT_UI, theme.FONT_SIZE_TITLE, "bold")).pack(side=tk.LEFT)
-        tk.Label(head, text="连接后自动读取", bg=theme.color("card"),
-                 fg=theme.color("faint"),
+        tk.Label(head, text="连接后自动读取", bg=theme.color("card"), fg=theme.color("faint"),
                  font=(theme.FONT_UI, theme.FONT_SIZE_SMALL)).pack(
-            side=tk.LEFT, padx=(theme.SPACE["sm"], 0))
-        ttk.Button(head, text="刷新", command=self._on_refresh_all, width=6).pack(side=tk.RIGHT)
+            side=tk.LEFT, padx=(theme.SPACE["md"], 0))
+        ui.QuietButton(head, "刷新全部状态", self._on_refresh_all).pack(side=tk.RIGHT)
 
-        # 卡片容器：3 列网格，随窗口宽度自适应
+        # 状态总览：两列网格。七项按三列排的话，最后一行只剩 LDAC 一格、
+        # 右下空掉三分之二，看着像没排完；两列是 4 行，每一格也更宽，
+        # 长读数（降噪模式名、LDAC 状态）不会换行。
         grid = tk.Frame(box, bg=theme.color("card"))
-        grid.pack(fill=tk.X, padx=theme.SPACE["md"], pady=0)
-        for col in range(3):
+        grid.pack(fill=tk.X, padx=theme.PANEL_PADX)
+        for col in range(OVERVIEW_COLUMNS):
             grid.columnconfigure(col, weight=1, uniform="card")
 
         self.overview_cards: dict[str, tuple[tk.Frame, tk.Label, tk.Label]] = {}
-        #: 每张卡片左侧的语义色条（随 tone 变色）
+        #: 每格左侧的状态点（随 tone 变色）
         self.overview_stripes: dict[str, tk.Frame] = {}
-        #: 卡片内容区（随 tone 换淡色底）
+        #: 每格的内容区
         self.overview_inner: dict[str, tk.Frame] = {}
         self._overview_grid = grid
 
-        # 原始 Hex 放在右栏：左侧 6 张卡片已经填满左栏高度，而右栏在 3 行总览卡片
-        # 下面空着一大片。把「手写字节」这种宽表格性质的输入搬到右侧，既利用了空白，
-        # 也让右侧从「只读总览」变成「总览 + 高级工具」，两栏高度也平衡了。
+        # 原始 Hex 放右栏：左栏已排满，右栏在状态表下面还有一大片空白。
+        # 把「手写字节」这种宽表格性质的输入搬过来，右侧就从「只读总览」变成
+        # 「总览 + 高级工具」，两栏高度也平衡了。
+        #
+        # 顺序固定为「总览 → 工具 → 指路」，且一律 side=TOP：曾经把工具钉在底边
+        # （side=BOTTOM），结果展开它时整块面板向"上"长高，按钮自己跳走 128px，
+        # 鼠标底下的控件被换成了别的 —— 内容只能向下生长。
         self._build_hex_panel(box)
 
-        # 兜底提示：日志搬去设置页之后，用户找不到日志时这里要指路
-        tip = tk.Frame(box, bg=theme.color("card_alt"))
-        tip.pack(fill=tk.X, padx=theme.SPACE["md"], pady=(theme.SPACE["sm"], theme.SPACE["md"]))
-        tk.Label(
-            tip, bg=theme.color("card_alt"), fg=theme.color("faint"),
-            font=(theme.FONT_UI, theme.FONT_SIZE_SMALL), justify=tk.LEFT, anchor=tk.W,
-            text="收发日志（原始字节）与解析结果在「⚙ 设置 → 日志」页，关掉主窗口仍继续记录。",
-        ).pack(fill=tk.X, padx=theme.SPACE["sm"], pady=theme.SPACE["xs"])
+        # 弹性占位：窗口拉高时多余的空白落在这里，而不是把工具区顶飞
+        tk.Frame(box, bg=theme.color("card"), height=0).pack(fill=tk.BOTH, expand=True)
+
+        tk.Label(box, text="收发日志（原始字节）与解析结果在「设置 → 日志」页，"
+                           "关掉主窗口仍继续记录。",
+                 bg=theme.color("card"), fg=theme.color("faint"),
+                 font=(theme.FONT_UI, theme.FONT_SIZE_SMALL),
+                 anchor=tk.W, justify=tk.LEFT).pack(
+            fill=tk.X, padx=theme.PANEL_PADX,
+            pady=(0, theme.PANEL_PADY))
 
     def _build_hex_panel(self, parent: Any) -> None:
-        """右栏的高级工具区：手写字节 + 静默监听。
+        """右栏「高级工具」：默认折叠，点标题展开手写字节与静默监听。
 
-        这两个功能都属于逆向取证（发原始命令 / 被动收原始字节），合成一张卡片，
-        与左栏的「日常使用」开关区分开。
+        这两个功能属于逆向取证（发原始命令 / 被动收原始字节），与左栏的日常开关
+        不是同一类操作；默认收起，主界面才「简单」。
         """
-        wrap = 640  # 右栏比左栏宽得多，脚注按右栏宽度折行
-        card = tk.Frame(parent, bg=theme.color("card"),
-                        highlightthickness=1, highlightbackground=theme.color("border_soft"))
-        card.pack(fill=tk.X, padx=theme.SPACE["md"], pady=(theme.SPACE["sm"], 0))
+        wrap = 620  # 右栏比左栏宽得多，脚注按右栏宽度折行
+        box = tk.Frame(parent, bg=theme.color("card"))
+        box.pack(fill=tk.X, padx=theme.PANEL_PADX, pady=(theme.SPACE["lg"], theme.SPACE["md"]))
 
-        inner = tk.Frame(card, bg=theme.color("card"))
-        inner.pack(fill=tk.X, padx=theme.PANEL_PADX, pady=theme.PANEL_PADY)
-
-        head = tk.Frame(inner, bg=theme.color("card"))
-        head.pack(fill=tk.X, pady=(0, theme.SPACE["sm"]))
-        tk.Label(head, text="原始 Hex", bg=theme.color("card"), fg=theme.color("text"),
-                 font=(theme.FONT_UI, theme.FONT_SIZE_TITLE, "bold")).pack(side=tk.LEFT)
-        tk.Label(head, text="手写字节直接发到耳机 ff17 特征值", bg=theme.color("card"),
+        head = tk.Frame(box, bg=theme.color("card"))
+        head.pack(fill=tk.X)
+        self._adv_open = False
+        self._adv_btn = ui.QuietButton(head, "▸ 高级工具", self._toggle_advanced)
+        self._adv_btn.pack(side=tk.LEFT)
+        tk.Label(head, text="原始 Hex · 静默监听", bg=theme.color("card"),
                  fg=theme.color("faint"),
                  font=(theme.FONT_UI, theme.FONT_SIZE_SMALL)).pack(
-            side=tk.LEFT, padx=(theme.SPACE["sm"], 0))
+            side=tk.LEFT, padx=theme.SPACE["md"])
 
-        erow = tk.Frame(inner, bg=theme.color("card"))
-        erow.pack(fill=tk.X, pady=(theme.SPACE["xs"], 0))
-        self.ent_hex = ttk.Entry(erow, font=(theme.FONT_MONO, theme.FONT_SIZE_BASE))
+        body = tk.Frame(box, bg=theme.color("card"))
+        self._adv_body = body
+
+        erow = tk.Frame(body, bg=theme.color("card"))
+        erow.pack(fill=tk.X, pady=(theme.SPACE["md"], 0))
+        self.ent_hex = ttk.Entry(erow, font=theme.mono_font())
         self.ent_hex.pack(side=tk.LEFT, fill=tk.X, expand=True)
         self.ent_hex.insert(0, "00 27 01 00 02 01 00")
-        ttk.Button(erow, text="发送", width=6, command=self._on_send_hex).pack(
-            side=tk.LEFT, padx=(theme.SPACE["sm"], 0))
+        ui.QuietButton(erow, "发送", self._on_send_hex).pack(
+            side=tk.LEFT, padx=(theme.SPACE["md"], 0))
 
-        # 预设一行放得下 5 个：右栏有 700+ px，不像左栏 430px 那样必须拆两行
-        quick = tk.Frame(inner, bg=theme.color("card"))
-        quick.pack(fill=tk.X, pady=(theme.SPACE["sm"], 0))
+        quick = tk.Frame(body, bg=theme.color("card"))
+        quick.pack(fill=tk.X, pady=(theme.SPACE["md"], 0))
         presets = [
             ("setUnlock", "00 27 01 00 04 FF 02 02 34"),
             ("GET_VERSION", "00 27 01 00 02 02 00"),
@@ -543,17 +577,21 @@ class App:
             ("SET_CI=1", "00 32 01 00 01 01"),
         ]
         for label, hx in presets:
-            ttk.Button(quick, text=label, width=12,
-                       command=lambda h=hx: self._fill_hex(h)).pack(
-                side=tk.LEFT, padx=(0, theme.SPACE["xs"]))
+            ui.QuietButton(quick, label,
+                           lambda h=hx: self._fill_hex(h)).pack(
+                side=tk.LEFT, padx=(0, theme.SPACE["sm"]))
 
-        self._note(inner, "帧结构 [seq][cid][type][rsv][lenF][cmdId][plen][payload…]；"
-                          "上面所有按钮最终都是拼出这样一串字节。", "faint", wrap=wrap)
+        tk.Label(body, text="帧结构 [seq][cid][type][rsv][lenF][cmdId][plen][payload…]；"
+                            "上面所有按钮最终都是拼出这样一串字节。",
+                 bg=theme.color("card"), fg=theme.color("faint"),
+                 font=(theme.FONT_UI, theme.FONT_SIZE_SMALL),
+                 justify=tk.LEFT, anchor=tk.W, wraplength=wrap).pack(
+            fill=tk.X, pady=(theme.SPACE["sm"], 0))
 
-        sep = tk.Frame(inner, bg=theme.color("border_soft"), height=1)
-        sep.pack(fill=tk.X, pady=(theme.SPACE["md"], theme.SPACE["sm"]))
+        tk.Frame(body, bg=theme.color("border_soft"), height=1).pack(
+            fill=tk.X, pady=(theme.SPACE["md"], theme.SPACE["sm"]))
 
-        lrow = tk.Frame(inner, bg=theme.color("card"))
+        lrow = tk.Frame(body, bg=theme.color("card"))
         lrow.pack(fill=tk.X)
         self.listen_secs = tk.StringVar(value="60")
         tk.Label(lrow, text="静默监听", bg=theme.color("card"), fg=theme.color("muted"),
@@ -561,50 +599,54 @@ class App:
             side=tk.LEFT, padx=(0, theme.SPACE["sm"]))
         ttk.Spinbox(lrow, from_=10, to=300, width=5,
                     textvariable=self.listen_secs).pack(side=tk.LEFT)
-        tk.Label(lrow, text="秒，只收不发，用于抓取耳机主动上报", bg=theme.color("card"),
-                 fg=theme.color("muted"),
+        tk.Label(lrow, text="秒，只收不发，用于抓取耳机主动上报",
+                 bg=theme.color("card"), fg=theme.color("faint"),
                  font=(theme.FONT_UI, theme.FONT_SIZE_SMALL)).pack(
-            side=tk.LEFT, padx=(theme.SPACE["xs"], theme.SPACE["md"]))
-        ttk.Button(lrow, text="开始", width=6, command=self._on_listen).pack(
-            side=tk.LEFT, padx=(0, theme.SPACE["xs"]))
-        ttk.Button(lrow, text="停止", width=6,
-                   command=lambda: self.worker.submit(Command("stop_listen"))).pack(
-            side=tk.LEFT)
+            side=tk.LEFT, padx=(theme.SPACE["sm"], theme.SPACE["md"]))
+        ui.QuietButton(lrow, "开始", self._on_listen).pack(
+            side=tk.LEFT, padx=(0, theme.SPACE["sm"]))
+        ui.QuietButton(lrow, "停止",
+                       lambda: self.worker.submit(Command("stop_listen"))).pack(side=tk.LEFT)
 
-    def _make_card(self, key: str, label: str, row: int, col: int) -> None:
-        """建一张总览卡片：左侧色条 + 淡色底 + 小标签 + 大数值。
+    def _toggle_advanced(self) -> None:
+        """展开 / 收起高级工具。标题行的箭头跟着变，用户一眼知道点它能开合。"""
+        self._adv_open = not self._adv_open
+        if self._adv_open:
+            self._adv_body.pack(fill=tk.X, pady=(theme.SPACE["sm"], 0))
+            self._adv_btn.configure(text="▾ 高级工具")
+        else:
+            self._adv_body.pack_forget()
+            self._adv_btn.configure(text="▸ 高级工具")
 
-        底色不只是装饰，它是「一眼扫完状态」的关键：tone 决定这条竖条和数值的
-        颜色，未连接时整张卡片退成灰白，连上后各自亮起来 —— 七张卡片并排时，
-        扫一眼颜色就知道哪项正常、哪项要留意，比读七个文字快得多。
+    def _make_card(self, key: str, label: str, row: int, col: int,
+                   span: int = 1) -> None:
+        """建一格状态：6px 状态点 + 标签 + 读数。
+
+        v1.4.0 的「左侧 3px 彩条 + 整块淡底」在七格并排时会变成一块调色板；
+        这一版只让状态点带色，卡片本身保持白底，七格看起来才像一张状态表。
         """
-        card = tk.Frame(self._overview_grid, bg=theme.color("card"),
-                        highlightthickness=1, highlightbackground=theme.color("border_soft"))
-        card.grid(row=row, column=col, sticky="nsew",
-                  padx=theme.SPACE["xs"], pady=theme.SPACE["xs"])
+        cell = tk.Frame(self._overview_grid, bg=theme.color("card"))
+        cell.grid(row=row, column=col, columnspan=span, sticky="nsew",
+                  padx=theme.SPACE["sm"], pady=theme.SPACE["sm"])
         # 设置里关掉总览时，后建的卡片也要立刻隐藏，不能等下次应用设置
         if not self.settings.show_status_overview:
-            card.grid_remove()
+            cell.grid_remove()
 
-        # 左侧 3px 语义色条：与左栏卡片的色条同一套语言
-        stripe = tk.Frame(card, bg=theme.color("border_soft"), width=3)
-        stripe.pack(side=tk.LEFT, fill=tk.Y)
-
-        inner = tk.Frame(card, bg=theme.color("card"))
-        inner.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-
-        lbl = tk.Label(inner, text=label, bg=theme.color("card"),
-                       fg=theme.color("muted"),
+        head = tk.Frame(cell, bg=theme.color("card"))
+        head.pack(fill=tk.X, padx=theme.CARD_PADX, pady=(theme.CARD_PADY, 0))
+        dot = tk.Frame(head, bg=theme.color("idle"), width=6, height=6)
+        dot.pack(side=tk.LEFT)
+        lbl = tk.Label(head, text=label, bg=theme.color("card"), fg=theme.color("faint"),
                        font=(theme.FONT_UI, theme.FONT_SIZE_SMALL), anchor=tk.W)
-        lbl.pack(fill=tk.X, padx=theme.CARD_PADX, pady=(theme.CARD_PADY, 0))
+        lbl.pack(side=tk.LEFT, padx=(theme.SPACE["sm"], 0))
 
-        val = tk.Label(inner, text="--", bg=theme.color("card"),
-                       fg=theme.color("idle"), font=theme.value_font(), anchor=tk.W)
+        val = tk.Label(cell, text="--", bg=theme.color("card"), fg=theme.color("idle"),
+                       font=theme.value_font(), anchor=tk.W)
         val.pack(fill=tk.X, padx=theme.CARD_PADX, pady=(0, theme.CARD_PADY))
 
-        self.overview_cards[key] = (card, lbl, val)
-        self.overview_stripes[key] = stripe
-        self.overview_inner[key] = inner
+        self.overview_cards[key] = (cell, lbl, val)
+        self.overview_stripes[key] = dot
+        self.overview_inner[key] = cell
 
     def _refresh_overview(self) -> None:
         """按当前已知状态重画总览。未知项一律 --，绝不用默认值冒充读数。"""
@@ -619,33 +661,57 @@ class App:
             ldac=self.ldac_value,
             ldac_unlocked=self.ldac_unlocked,
         )
+        # 末行落单时让最后一格横跨整行：七项两列排下来末行只剩 LDAC 一格，
+        # 与其留半行空白，不如让它当宽行，承住这台机器最长的那个读数。
+        span_last = len(items) % OVERVIEW_COLUMNS == 1
         for i, item in enumerate(items):
             if item.key not in self.overview_cards:
-                self._make_card(item.key, item.label, i // 3, i % 3)
+                span = OVERVIEW_COLUMNS if (span_last and i == len(items) - 1) else 1
+                self._make_card(item.key, item.label, i // OVERVIEW_COLUMNS,
+                                i % OVERVIEW_COLUMNS, span=span)
             _card, lbl, val = self.overview_cards[item.key]
             lbl.configure(text=item.label)
             val.configure(text=item.value, fg=theme.tone_color(item.tone))
-            # 色条与底色跟着 tone 走：连上且正常时是彩色，未读取时退成灰白。
-            # 这样七张卡片不是七块一样的白板，而是一眼能分出的状态矩阵。
             self._paint_card(item.key, item.tone)
 
     def _paint_card(self, key: str, tone: str) -> None:
-        """按 tone 重染一张总览卡片的色条与底色。"""
-        stripe = self.overview_stripes.get(key)
-        inner = self.overview_inner.get(key)
-        if stripe is None or inner is None:
+        """按 tone 只染色状态点，卡片本身保持白底 —— 配色克制才有「高级」感。"""
+        dot = self.overview_stripes.get(key)
+        if dot is not None:
+            dot.configure(bg=theme.tone_color(tone))
+
+    def _refresh_control_states(self) -> None:
+        """把最新的读回值灌进自绘控件（幂等；读到 None 时退回未选状态）。
+
+        自绘控件不是真值源：maf_value / ll_value / tone_value 才是。这三个 StringVar
+        一有写入就调用本方法，界面因此永远跟着「耳机说的」走，而不是「用户点的」走。
+        """
+        for seg, value in ((getattr(self, "maf_seg", None), self.maf_value),
+                           (getattr(self, "ll_seg", None), self.ll_value),
+                           (getattr(self, "tone_seg", None), self.tone_value)):
+            if seg is None:
+                continue
+            if value is None:
+                seg.clear()
+            else:
+                seg.set(int(value))
+
+    def _sync_lock_label(self) -> None:
+        """LDAC 未激活告警：有文字才占位，没文字时连底色都不露出来。"""
+        lbl = getattr(self, "lbl_ldac_lock", None)
+        if lbl is None:
             return
-        # 未知/关闭态不染色，保持中性白底，避免整屏花花绿绿
-        active = tone in ("ok", "warn", "error")
-        stripe.configure(bg=theme.color(tone) if active else theme.color("border_soft"))
-        # tone_soft 返回的是色值，不是色名，不能再过一次 theme.color()
-        soft = theme.tone_soft(tone) if active else theme.color("card")
-        inner.configure(bg=soft)
-        for child in inner.winfo_children():
-            try:
-                child.configure(bg=soft)
-            except tk.TclError:
-                pass
+        text = (self.ldac_lock_var.get() or "").strip()
+        if text and not self._lock_shown:
+            lbl.pack(fill=tk.X, pady=(theme.SPACE["sm"], 0))
+            self._lock_shown = True
+        elif not text and self._lock_shown:
+            lbl.pack_forget()
+            self._lock_shown = False
+
+    def _on_pick_maf(self, value: Any) -> None:
+        """分段器传回的是线值整数，转成 MafMode 再交给既有动作（与托盘同一入口）。"""
+        self._on_set_maf(MafMode(int(value)))
 
     # -------------------------------------------------------------- 事件泵
     def _pump(self) -> None:
@@ -825,7 +891,7 @@ class App:
 
     def request_exit(self) -> None:
         if self.settings.confirm_before_exit and not self.lifecycle.exiting:
-            if not messagebox.askyesno("退出", "确定退出 FiilPods PC？\n退出后将断开与耳机的连接。"):
+            if not messagebox.askyesno("退出", f"确定退出 {APP_NAME}？\n退出后将断开与耳机的连接。"):
                 return
         self._save_window_size()
         try:
@@ -883,8 +949,8 @@ class App:
             # 状态胶囊是「色块 + 白字」的样式：底色跟着连接态走（切换中橙、
             # 已连接绿、掉线红），而不是只改文字颜色 —— 只改字色时底色永远是灰的，
             # 远看还是一坨灰块，这正是「素」的一部分。
-            self.lbl_state.configure(text=e.text, bg=theme.color(tone),
-                                     fg=theme.color("header_text"))
+            self.lbl_state.configure(text=e.text, bg=theme.tone_soft(tone),
+                                     fg=theme.tone_color(tone))
             if not self.connected and not switching:
                 # 真正的掉线才清空读数；畅连主从互换是预期行为，界面保留旧值避免闪烁
                 self.battery_state = None
@@ -1172,13 +1238,10 @@ class App:
         """
         if val is None or val in (0, 1):
             return
-        row = self.ll_btns[0].master
         for v, label in ((2, "音乐"), (3, "视频")):
             if v not in self.ll_btns:
-                b = ttk.Button(row, text=label, width=9,
-                               command=lambda vv=v: self._on_set_low_latency(vv))
-                b.pack(side=tk.LEFT, padx=2, before=self.ll_btns[1])
-                self.ll_btns[v] = b
+                # 插在「关闭 / 开启」之间，四档顺序才和耳机线值一致
+                self.ll_btns[v] = self.ll_seg.add(v, label, before=1)
 
     def _on_set_low_latency(self, level: int) -> None:
         if not self.connected:
@@ -1228,7 +1291,8 @@ class App:
                 "本程序无法代办）。激活后回到这里点「刷新全部状态」即可开关。")
             state = "disabled"
         try:
-            self.chk_ldac.configure(state=state)
+            # 自绘开关没有 ttk 的 state 选项，用 set_enabled 表达同一件事
+            self.chk_ldac.set_enabled(state == "normal")
         except Exception:  # noqa: BLE001 - 控件已销毁（窗口正在关闭）
             pass
 
